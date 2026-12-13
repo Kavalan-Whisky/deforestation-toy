@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>森林砍伐變化偵測玩具 — 合成影像示意</title>
+<style>
+  :root{--bg:#101a12;--card:#1a2b1e;--ink:#ecf5ec;--muted:#a9c2ab;--accent:#8fd14f;--warn:#ff6b5e;--line:#2e4a34}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+  header,main,footer{max-width:1020px;margin:0 auto;padding:0 14px}
+  header{padding-top:22px}
+  h1{font-size:1.55rem;margin:.2em 0}
+  .sub{color:var(--muted);margin:.2em 0 1em}
+  .badge{display:inline-block;background:#3d3410;color:#ffe08a;border:1px solid #8a741f;border-radius:999px;padding:.08em .7em;font-size:.82rem;margin-left:.4em;vertical-align:middle}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:14px 0}
+  canvas{width:100%;height:auto;display:block;border-radius:10px;background:#223;image-rendering:pixelated;touch-action:none;cursor:crosshair}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+  button{background:#26502f;color:var(--ink);border:1px solid #3c7a49;border-radius:9px;padding:.5em .95em;font-size:.95rem;cursor:pointer}
+  button:hover{background:#2f633b}
+  button.on{background:#5c8a1d;border-color:#8fd14f;font-weight:700}
+  button.tool.on{background:#7a4a12;border-color:#e0a33e}
+  .controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px 20px}
+  .ctl label{display:flex;justify-content:space-between;font-size:.9rem;color:var(--muted);margin-bottom:2px}
+  .ctl label b{color:var(--ink);font-weight:600}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px}
+  .stat{background:#14231a;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+  .stat .k{font-size:.8rem;color:var(--muted)}
+  .stat .v{font-size:1.18rem;font-weight:700}
+  .legend{font-size:.86rem;color:var(--muted)}
+  .sw{display:inline-block;width:.85em;height:.85em;border-radius:3px;margin:0 .25em 0 .8em;vertical-align:-.1em}
+  h2{font-size:1.1rem;margin:.4em 0}
+  code{background:#14231a;padding:.05em .35em;border-radius:5px;font-size:.88em}
+  footer{color:var(--muted);font-size:.85rem;padding-bottom:30px}
+</style>
+</head>
+<body>
+<header>
+  <h1>森林砍伐變化偵測玩具<span class="badge">合成影像／示意</span></h1>
+  <p class="sub">一張程序生成的合成衛星影像（每格示意 1 公頃）：自己塗抹皆伐、道路與選擇性伐木，或讓砍伐前緣逐年推進，再用 NDVI 差異做變化偵測——看看雲層與門檻如何讓偵測漏報、誤報，並估算碳儲量損失與森林破碎化。</p>
+</header>
+<main>
+  <section class="card">
+    <div class="row" role="group" aria-label="檢視模式">
+      <button class="view on" data-view="land">🛰 地表（合成真彩色）</button>
+      <button class="view" data-view="ndvi">🌿 NDVI</button>
+      <button class="view" data-view="change">🔍 變化偵測（vs 基準期）</button>
+      <button class="view" data-view="biomass">🌳 生物量／碳</button>
+    </div>
+    <canvas id="cv" width="768" height="576" aria-label="合成森林影像畫布，可塗抹砍伐"></canvas>
+    <p class="legend" id="legend"></p>
+    <div class="row" role="group" aria-label="塗抹工具">
+      <button class="tool on" data-tool="clear">🪓 皆伐</button>
+      <button class="tool" data-tool="agriculture">🌾 開墾農地</button>
+      <button class="tool" data-tool="road">🛣 道路</button>
+      <button class="tool" data-tool="logging">🪵 選擇性伐木</button>
+      <button class="tool" data-tool="reforest">🌱 造林復育</button>
+    </div>
+    <div class="row">
+      <button id="btnYear">▶ 推進 1 年</button>
+      <button id="btnDecade">⏩ 推進 10 年</button>
+      <button id="btnBaseline">📌 設目前為基準期</button>
+      <button id="btnRegen">🎲 重新產生景觀</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>狀態與偵測結果</h2>
+    <div class="stats">
+      <div class="stat"><div class="k">年份</div><div class="v" id="stYear">第 0 年</div></div>
+      <div class="stat"><div class="k">森林覆蓋率</div><div class="v" id="stForest">—</div></div>
+      <div class="stat"><div class="k">碳儲量（tC）</div><div class="v" id="stCarbon">—</div></div>
+      <div class="stat"><div class="k">碳損失 vs 基準（tCO₂e）</div><div class="v" id="stCo2">—</div></div>
+      <div class="stat"><div class="k">真實森林流失（公頃）</div><div class="v" id="stTrueLoss">—</div></div>
+      <div class="stat"><div class="k">偵測到流失（公頃）</div><div class="v" id="stDetLoss">—</div></div>
+      <div class="stat"><div class="k">Precision／Recall／F1</div><div class="v" id="stPRF">—</div></div>
+      <div class="stat"><div class="k">雲層遮蔽比例</div><div class="v" id="stCloud">—</div></div>
+      <div class="stat"><div class="k">森林斑塊數</div><div class="v" id="stPatches">—</div></div>
+      <div class="stat"><div class="k">最大斑塊佔森林</div><div class="v" id="stLargest">—</div></div>
+      <div class="stat"><div class="k">邊緣密度（m/公頃）</div><div class="v" id="stEdge">—</div></div>
+      <div class="stat"><div class="k">核心森林（公頃）</div><div class="v" id="stCore">—</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>參數</h2>
+    <div class="controls">
+      <div class="ctl"><label>筆刷半徑（格） <b id="vBrush"></b></label>
+        <input type="range" id="inBrush" min="0" max="10" step="1" value="3"></div>
+      <div class="ctl"><label>ΔNDVI 偵測門檻 τ <b id="vThresh"></b></label>
+        <input type="range" id="inThresh" min="0.05" max="0.6" step="0.01" value="0.25"></div>
+      <div class="ctl"><label>雲層覆蓋率 <b id="vCloud"></b></label>
+        <input type="range" id="inCloud" min="0" max="90" step="5" value="15"></div>
+      <div class="ctl"><label>年砍伐率（% 森林/年） <b id="vRate"></b></label>
+        <input type="range" id="inRate" min="0" max="6" step="0.25" value="1.5"></div>
+    </div>
+    <p class="legend">試試看：① 用「選擇性伐木」塗一大片——碳掉了不少，但 ΔNDVI 只有約 −0.19，預設門檻 0.25 偵測不到（森林退化比皆伐難偵測）。② 把雲層拉到 80% 再看 Recall。③ 畫一條道路橫切森林，再推進 10 年：砍伐沿道路與既有開墾邊緣擴散，斑塊數與邊緣密度上升。</p>
+  </section>
+
+  <section class="card">
+    <h2>模型說明（合成影像，示意係數）</h2>
+    <p>景觀由種子化的值噪聲（fBm）生成：濕度場決定森林／農地分布，隨機漫步刻出河流，另有既有道路與小開墾。每格有地表類型與生物量碳密度（原生林約 120–210 tC/公頃、次生林約 55–90、退化林為伐木後約 55%、農地 8、裸地 3——皆為示意係數）。</p>
+    <p>觀測模型：每種類型有紅光與近紅外反射率，NDVI = <code>(NIR − Red) / (NIR + Red)</code>，加上逐格固定偏移與觀測噪聲；雲層以噪聲場遮蔽（無資料），水體以水體遮罩排除（水面 NDVI 噪聲極大，真實流程亦然）。變化偵測：<code>ΔNDVI = 現在 − 基準期</code>，<code>ΔNDVI &lt; −τ</code> 判為流失、<code>&gt; +τ</code> 判為增加，並與「真實」類型變化比對算 Precision／Recall／F1。碳損失換算 <code>CO₂e = C × 44/12</code>。破碎化指標：森林斑塊（四連通）數、最大斑塊比例、邊緣密度、核心森林（八鄰居皆森林）。</p>
+    <p>逐年推進：砍伐機率集中在既有開墾邊緣與道路附近（真實世界的主要驅動因子），裸地會自然演替為次生林、次生林長期恢復為原生林。簡化與限制：影像與係數全為合成示意，不是真實衛星資料；沒有季節物候、大氣校正、感測器差異與地形陰影；碳係數未含土壤碳與木製品碳庫。真實監測（如 Global Forest Watch）使用多時相真實影像與經訓練的分類模型。</p>
+  </section>
+</main>
+<footer>
+  <p>免責聲明：本頁為教育／示意用途的玩具模型，影像為程序合成、係數為示意值，不是真實衛星影像或森林清冊，不能用於碳權、土地或政策估算。所有運算皆在本機瀏覽器進行，不收集任何資料。</p>
+</footer>
+
+<script>
+(function(){
+'use strict';
+/* ---------- RNG & noise ---------- */
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function randn(rng){var u=0,v=0;while(u===0)u=rng();while(v===0)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+function hash2(x,y,seed){
+  var h=(seed|0)^Math.imul(x|0,374761393)^Math.imul(y|0,668265263);
+  h=Math.imul(h^h>>>13,1274126177);
+  return ((h^h>>>16)>>>0)/4294967295;
+}
+function valueNoise(x,y,seed){
+  var xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
+  var u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf);
+  var a=hash2(xi,yi,seed),b=hash2(xi+1,yi,seed),c=hash2(xi,yi+1,seed),d=hash2(xi+1,yi+1,seed);
+  return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+}
+function fbm(x,y,seed,octaves){
+  var sum=0,amp=0.5,f=1,norm=0;
+  for(var i=0;i<(octaves||4);i++){sum+=amp*valueNoise(x*f,y*f,seed+i*101);norm+=amp;amp*=0.5;f*=2.03;}
+  return sum/norm;
+}
+
+/* ---------- land-cover types ---------- */
+/* red / nir reflectance, biomass tC/ha (1 cell = 1 ha, stylized coefficients) */
+var TYPES={
+  0:{id:0,name:'水體',      red:0.050,nir:0.020,biomass:0,  forest:false,color:[43,108,176]},
+  1:{id:1,name:'原生林',    red:0.040,nir:0.450,biomass:165,forest:true, color:[29,92,46]},
+  2:{id:2,name:'次生林',    red:0.060,nir:0.380,biomass:72, forest:true, color:[76,154,76]},
+  3:{id:3,name:'農地／牧場',red:0.120,nir:0.300,biomass:8,  forest:false,color:[217,194,106]},
+  4:{id:4,name:'裸地（皆伐）',red:0.200,nir:0.240,biomass:3,forest:false,color:[169,116,79]},
+  5:{id:5,name:'道路',      red:0.160,nir:0.180,biomass:0,  forest:false,color:[85,85,85]},
+  6:{id:6,name:'退化林（選擇性伐木）',red:0.070,nir:0.330,biomass:91,forest:true,color:[122,154,61]}
+};
+var CELL_HA=1;
+function ndvi(red,nir){
+  var d=nir+red;
+  return d===0?0:(nir-red)/d;
+}
+function isForest(type){return !!TYPES[type].forest;}
+
+/* ---------- landscape generation ---------- */
+function createLandscape(opts){
+  opts=opts||{};
+  var w=opts.w||96,h=opts.h||72,seed=opts.seed==null?20261214:opts.seed;
+  var rng=mulberry32(seed);
+  var cells=new Array(w*h);
+  var x,y,i;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    i=y*w+x;
+    var moisture=fbm(x/22,y/22,seed,4);
+    var fertility=fbm(x/15+40,y/15+40,seed+7,4);
+    var potential=120+90*fertility;               /* primary-forest carbon potential tC/ha */
+    var type,biomass;
+    if(moisture>0.40){type=1;biomass=potential*(0.85+0.3*rng());}
+    else if(moisture>0.33){type=2;biomass=55+35*rng();}
+    else{type=3;biomass=8;}
+    cells[i]={type:type,biomass:biomass,potential:potential,age:20+Math.floor(rng()*40),
+      offsetR:(rng()-0.5)*0.02,offsetN:(rng()-0.5)*0.03};
+  }
+  /* river: random walk top -> bottom */
+  var rx=Math.floor(w*(0.25+0.5*rng()));
+  for(y=0;y<h;y++){
+    for(var dx=-1;dx<=0;dx++){
+      var xx=rx+dx;
+      if(xx>=0&&xx<w){var c=cells[y*w+xx];c.type=0;c.biomass=0;c.age=0;}
+    }
+    rx+=Math.floor(rng()*3)-1;
+    rx=Math.max(2,Math.min(w-3,rx));
+  }
+  /* existing road: wavy horizontal line */
+  var roadY=Math.floor(h*0.62);
+  for(x=0;x<w;x++){
+    var yy=roadY+Math.round(2.5*Math.sin(x/13+seed%7));
+    if(yy>=0&&yy<h){var rc=cells[yy*w+x];if(rc.type!==0){rc.type=5;rc.biomass=0;rc.age=5;}}
+  }
+  /* a few pre-existing clearings near the road */
+  for(var b=0;b<5;b++){
+    var cx=Math.floor(rng()*w),cy=roadY+Math.floor((rng()-0.5)*14),r=2+Math.floor(rng()*3);
+    paintCells(cells,w,h,cx,cy,r,function(cell){
+      if(cell.type===1||cell.type===2){cell.type=rng()<0.6?3:4;cell.biomass=cell.type===3?8:3;cell.age=3;}
+    });
+  }
+  var state={w:w,h:h,seed:seed,cells:cells,rng:rng,year:0,
+    baselineTypes:null,baselineNDVI:null,baselineCarbon:0,baselineYear:0};
+  takeBaseline(state);
+  return state;
+}
+function paintCells(cells,w,h,cx,cy,r,fn){
+  var changed=0;
+  for(var y=cy-r;y<=cy+r;y++)for(var x=cx-r;x<=cx+r;x++){
+    if(x<0||y<0||x>=w||y>=h)continue;
+    if((x-cx)*(x-cx)+(y-cy)*(y-cy)>r*r+0.01)continue;
+    if(fn(cells[y*w+x])!==false)changed++;
+  }
+  return changed;
+}
+/* ---------- observation & change detection ---------- */
+function observe(state,opts){
+  opts=opts||{};
+  var cloudFrac=opts.cloudFrac||0;
+  var rng=mulberry32(opts.seed==null?987654321:opts.seed);
+  var n=state.w*state.h;
+  var nd=new Array(n),cloud=new Array(n).fill(false);
+  for(var i=0;i<n;i++){
+    var c=state.cells[i],t=TYPES[c.type];
+    var red=Math.max(0.001,Math.min(0.9,t.red+c.offsetR+randn(rng)*0.006));
+    var nir=Math.max(0.001,Math.min(0.9,t.nir+c.offsetN+randn(rng)*0.010));
+    nd[i]=ndvi(red,nir);
+  }
+  if(cloudFrac>0){
+    var field=new Array(n),x,y;
+    var cs=(opts.seed==null?987654321:opts.seed)+555;
+    for(y=0;y<state.h;y++)for(x=0;x<state.w;x++)
+      field[y*state.w+x]=fbm(x/11,y/11,cs,3);
+    var sorted=field.slice().sort(function(a,b){return a-b;});
+    var thresh=sorted[Math.min(n-1,Math.floor((1-cloudFrac)*n))];
+    for(i=0;i<n;i++)cloud[i]=field[i]>=thresh;
+  }
+  return {ndvi:nd,cloud:cloud};
+}
+function takeBaseline(state){
+  state.baselineTypes=state.cells.map(function(c){return c.type;});
+  state.baselineNDVI=observe(state,{cloudFrac:0,seed:424242}).ndvi;
+  state.baselineCarbon=carbonStock(state).tonnesC;
+  state.baselineYear=state.year;
+  return state;
+}
+function detectChange(state,threshold,cloudFrac,seed){
+  var tau=threshold==null?0.25:threshold;
+  var obs=observe(state,{cloudFrac:cloudFrac||0,seed:seed});
+  var n=state.w*state.h;
+  var delta=new Array(n),loss=new Array(n).fill(false),gain=new Array(n).fill(false);
+  var tp=0,fp=0,fn=0,tn=0,trueLoss=0,trueGain=0,detLoss=0,detGain=0,cloudCells=0;
+  for(var i=0;i<n;i++){
+    delta[i]=obs.ndvi[i]-state.baselineNDVI[i];
+    var wasForest=isForest(state.baselineTypes[i]);
+    var nowForest=isForest(state.cells[i].type);
+    var truthLoss=wasForest&&!nowForest;
+    var truthGain=!wasForest&&nowForest&&state.baselineTypes[i]!==0;
+    if(truthLoss)trueLoss++;
+    if(truthGain)trueGain++;
+    /* water mask: NDVI over water is extremely noisy, real pipelines mask it out */
+    if(state.baselineTypes[i]===0||state.cells[i].type===0){tn++;continue;}
+    if(obs.cloud[i]){cloudCells++;if(truthLoss)fn++;else tn++;continue;}
+    loss[i]=delta[i]<-tau;
+    gain[i]=delta[i]>tau;
+    if(loss[i])detLoss++;
+    if(gain[i])detGain++;
+    if(loss[i]&&truthLoss)tp++;
+    else if(loss[i]&&!truthLoss)fp++;
+    else if(!loss[i]&&truthLoss)fn++;
+    else tn++;
+  }
+  var precision=tp+fp>0?tp/(tp+fp):1;
+  var recall=tp+fn>0?tp/(tp+fn):1;
+  var f1=precision+recall>0?2*precision*recall/(precision+recall):0;
+  return {delta:delta,loss:loss,gain:gain,cloud:obs.cloud,ndvi:obs.ndvi,
+    tp:tp,fp:fp,fn:fn,tn:tn,precision:precision,recall:recall,f1:f1,
+    trueLossHa:trueLoss*CELL_HA,trueGainHa:trueGain*CELL_HA,
+    detectedLossHa:detLoss*CELL_HA,detectedGainHa:detGain*CELL_HA,
+    cloudFrac:n?cloudCells/n:0,threshold:tau};
+}
+/* ---------- carbon & fragmentation ---------- */
+function carbonStock(state){
+  var total=0,byType={};
+  for(var i=0;i<state.cells.length;i++){
+    var c=state.cells[i];
+    total+=c.biomass*CELL_HA;
+    byType[c.type]=(byType[c.type]||0)+c.biomass*CELL_HA;
+  }
+  return {tonnesC:total,co2e:total*44/12,byType:byType};
+}
+function fragmentation(state){
+  var w=state.w,h=state.h,n=w*h;
+  var forest=new Array(n),forestCells=0,i,x,y;
+  for(i=0;i<n;i++){forest[i]=isForest(state.cells[i].type);if(forest[i])forestCells++;}
+  var seen=new Array(n).fill(false),patches=0,largest=0;
+  var stack=[];
+  for(i=0;i<n;i++){
+    if(!forest[i]||seen[i])continue;
+    patches++;var size=0;stack.length=0;stack.push(i);seen[i]=true;
+    while(stack.length){
+      var cur=stack.pop();size++;
+      var cx=cur%w,cy=(cur-cx)/w;
+      var nb=[[cx+1,cy],[cx-1,cy],[cx,cy+1],[cx,cy-1]];
+      for(var k=0;k<4;k++){
+        var nx=nb[k][0],ny=nb[k][1];
+        if(nx<0||ny<0||nx>=w||ny>=h)continue;
+        var ni=ny*w+nx;
+        if(forest[ni]&&!seen[ni]){seen[ni]=true;stack.push(ni);}
+      }
+    }
+    if(size>largest)largest=size;
+  }
+  var edge=0,core=0;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    i=y*w+x;
+    if(x+1<w&&forest[i]!==forest[i+1])edge++;
+    if(y+1<h&&forest[i]!==forest[i+w])edge++;
+    if(forest[i]){
+      var allForest=true;
+      for(var dy=-1;dy<=1&&allForest;dy++)for(var dx=-1;dx<=1;dx++){
+        var ax=x+dx,ay=y+dy;
+        if(ax<0||ay<0||ax>=w||ay>=h||!forest[ay*w+ax]){allForest=false;break;}
+      }
+      if(allForest)core++;
+    }
+  }
+  var areaHa=n*CELL_HA;
+  return {forestCells:forestCells,forestFrac:n?forestCells/n:0,
+    patches:patches,largestPatch:largest,
+    largestPatchFrac:forestCells?largest/forestCells:0,
+    meanPatch:patches?forestCells/patches:0,
+    edgeCount:edge,edgeDensityMPerHa:areaHa?edge*100/areaHa:0,
+    coreCells:core,coreHa:core*CELL_HA};
+}
+/* ---------- user brushes ---------- */
+function applyBrush(state,cx,cy,radius,tool){
+  var changed=0;
+  paintCells(state.cells,state.w,state.h,cx,cy,radius,function(c){
+    if(c.type===0)return false;                 /* water is immutable */
+    var before=c.type;
+    if(tool==='clear'){
+      if(c.type!==4){c.type=4;c.biomass=3;c.age=0;}
+    }else if(tool==='agriculture'){
+      if(c.type!==3){c.type=3;c.biomass=8;c.age=0;}
+    }else if(tool==='road'){
+      if(c.type!==5){c.type=5;c.biomass=0;c.age=0;}
+    }else if(tool==='logging'){
+      if(c.type===1||c.type===2){c.type=6;c.biomass*=0.55;c.age=0;}
+      else return false;
+    }else if(tool==='reforest'){
+      if(c.type===3||c.type===4){c.type=2;c.biomass=25;c.age=0;}
+      else return false;
+    }else return false;
+    if(c.type!==before)changed++;
+    return c.type!==before;
+  });
+  return changed;
+}
+/* ---------- annual scenario ---------- */
+function advanceYear(state,ratePct){
+  var w=state.w,h=state.h,n=w*h,rng=state.rng;
+  var i,x,y;
+  /* cells within Chebyshev distance 2 of a road get a clearing bonus */
+  var nearRoad=new Array(n).fill(false);
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    if(state.cells[y*w+x].type!==5)continue;
+    for(var dy=-2;dy<=2;dy++)for(var dx=-2;dx<=2;dx++){
+      var ax=x+dx,ay=y+dy;
+      if(ax>=0&&ay>=0&&ax<w&&ay<h)nearRoad[ay*w+ax]=true;
+    }
+  }
+  var weights=new Array(n).fill(0),forestCells=0,wSum=0;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    i=y*w+x;
+    if(!isForest(state.cells[i].type))continue;
+    forestCells++;
+    var open=0;
+    var nb=[[x+1,y],[x-1,y],[x,y+1],[x,y-1]];
+    for(var k=0;k<4;k++){
+      var nx=nb[k][0],ny=nb[k][1];
+      if(nx<0||ny<0||nx>=w||ny>=h||!isForest(state.cells[ny*w+nx].type))open++;
+    }
+    var wt=0.02+0.55*(open/4)+(nearRoad[i]?0.8:0);
+    weights[i]=wt;wSum+=wt;
+  }
+  var target=(ratePct||0)/100*forestCells;
+  var cleared=0;
+  if(target>0&&wSum>0){
+    for(i=0;i<n;i++){
+      if(weights[i]<=0)continue;
+      var p=Math.min(0.95,target*weights[i]/wSum);
+      if(rng()<p){
+        var c=state.cells[i];
+        c.type=rng()<0.7?3:4;
+        c.biomass=c.type===3?8:3;
+        c.age=0;cleared++;
+      }
+    }
+  }
+  /* regrowth & biomass accumulation */
+  for(i=0;i<n;i++){
+    var cell=state.cells[i];
+    cell.age++;
+    if(cell.type===4&&cell.age>=3&&rng()<0.5){cell.type=2;cell.biomass=22;cell.age=0;}
+    else if(cell.type===6&&cell.age>=12){cell.type=2;}
+    else if(cell.type===2&&cell.age>=20&&cell.biomass>110){cell.type=1;}
+    var cap=cell.type===1?cell.potential:cell.type===2?95:cell.type===6?115:cell.biomass;
+    if(cell.biomass<cap)cell.biomass+=(cap-cell.biomass)*0.06;
+  }
+  state.year++;
+  return {cleared:cleared,year:state.year};
+}
+function summary(state){
+  var frag=fragmentation(state),carb=carbonStock(state);
+  var counts={};
+  for(var i=0;i<state.cells.length;i++)
+    counts[state.cells[i].type]=(counts[state.cells[i].type]||0)+1;
+  return {year:state.year,counts:counts,forestFrac:frag.forestFrac,
+    tonnesC:carb.tonnesC,co2e:carb.co2e,
+    carbonLossC:state.baselineCarbon-carb.tonnesC,
+    carbonLossCO2e:(state.baselineCarbon-carb.tonnesC)*44/12,
+    fragmentation:frag};
+}
+
+/* ---------- UI ---------- */
+var state=createLandscape();
+var view='land',tool='clear',brush=3,threshold=0.25,cloudPct=15,ratePct=1.5;
+var cv=document.getElementById('cv');
+var ctx=cv&&cv.getContext?cv.getContext('2d'):null;
+var off=null,offCtx=null;
+try{
+  off=document.createElement('canvas');
+  off.width=state.w;off.height=state.h;
+  offCtx=off.getContext?off.getContext('2d'):null;
+}catch(e){offCtx=null;}
+
+function ndviColor(v){
+  if(v<0)return [43,108,176];
+  var stops=[[0,[176,141,87]],[0.25,[217,194,106]],[0.45,[150,190,80]],[0.65,[76,154,76]],[0.9,[18,74,36]]];
+  for(var i=1;i<stops.length;i++){
+    if(v<=stops[i][0]){
+      var a=stops[i-1],b=stops[i],t=(v-a[0])/(b[0]-a[0]);
+      return [0,1,2].map(function(k){return Math.round(a[1][k]+(b[1][k]-a[1][k])*t);});
+    }
+  }
+  return stops[stops.length-1][1];
+}
+var LEGENDS={
+  land:'地表圖例：<span class="sw" style="background:#1d5c2e"></span>原生林<span class="sw" style="background:#4c9a4c"></span>次生林<span class="sw" style="background:#7a9a3d"></span>退化林<span class="sw" style="background:#d9c26a"></span>農地／牧場<span class="sw" style="background:#a9744f"></span>裸地（皆伐）<span class="sw" style="background:#555"></span>道路<span class="sw" style="background:#2b6cb0"></span>水體。在畫布上拖曳即可塗抹所選工具。',
+  ndvi:'NDVI 圖例：深綠 ≈ 0.85（茂密森林）→ 黃綠 ≈ 0.45（農地）→ 棕 ≈ 0.1（裸地／道路）→ 藍 &lt; 0（水體）。含觀測噪聲的合成反射率計算。',
+  change:'變化偵測圖例：<span class="sw" style="background:#ff3b30"></span>偵測到流失（ΔNDVI &lt; −τ）<span class="sw" style="background:#30d5c8"></span>偵測到增加（ΔNDVI &gt; +τ）<span class="sw" style="background:#cfd8dc"></span>雲層（無資料）<span class="sw" style="background:#3a4a3a"></span>無顯著變化。',
+  biomass:'生物量圖例：亮黃綠 = 高碳密度（原生林可達 ~210 tC/公頃），深紫黑 ≈ 0。每格 1 公頃，係數為示意值。'
+};
+function draw(){
+  var legend=document.getElementById('legend');
+  if(legend)legend.innerHTML=LEGENDS[view];
+  if(!ctx||!cv||!offCtx)return;
+  var w=state.w,h=state.h,n=w*h;
+  var det=detectChange(state,threshold,cloudPct/100,13579+state.year*7919);
+  var img=offCtx.createImageData(w,h);
+  for(var i=0;i<n;i++){
+    var c=state.cells[i],rgb;
+    if(view==='land'){
+      rgb=TYPES[c.type].color.slice();
+      if(isForest(c.type)){
+        var f=0.75+0.45*Math.min(1,c.biomass/180);
+        rgb=rgb.map(function(v){return Math.min(255,Math.round(v*f));});
+      }
+    }else if(view==='ndvi'){
+      rgb=det.cloud[i]?[207,216,220]:ndviColor(det.ndvi[i]);
+    }else if(view==='change'){
+      if(det.cloud[i])rgb=[207,216,220];
+      else if(det.loss[i])rgb=[255,59,48];
+      else if(det.gain[i])rgb=[48,213,200];
+      else rgb=[58,74,58];
+    }else{ /* biomass */
+      var t=Math.min(1,c.biomass/210);
+      rgb=[Math.round(30+200*t),Math.round(20+210*t*t),Math.round(70-40*t)];
+      if(c.type===0)rgb=[43,108,176];
+    }
+    img.data[i*4]=rgb[0];img.data[i*4+1]=rgb[1];img.data[i*4+2]=rgb[2];img.data[i*4+3]=255;
+  }
+  offCtx.putImageData(img,0,0);
+  ctx.imageSmoothingEnabled=false;
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.drawImage(off,0,0,cv.width,cv.height);
+  return det;
+}
+function fmt(n){return Math.round(n).toLocaleString('en-US');}
+function refresh(){
+  var det=draw()||detectChange(state,threshold,cloudPct/100,13579+state.year*7919);
+  var s=summary(state),frag=s.fragmentation;
+  var set=function(id,txt){var el=document.getElementById(id);if(el)el.textContent=txt;};
+  set('stYear','第 '+state.year+' 年（基準：第 '+state.baselineYear+' 年）');
+  set('stForest',(s.forestFrac*100).toFixed(1)+'%');
+  set('stCarbon',fmt(s.tonnesC));
+  set('stCo2',fmt(s.carbonLossCO2e));
+  set('stTrueLoss',fmt(det.trueLossHa));
+  set('stDetLoss',fmt(det.detectedLossHa));
+  set('stPRF',det.precision.toFixed(2)+'／'+det.recall.toFixed(2)+'／'+det.f1.toFixed(2));
+  set('stCloud',(det.cloudFrac*100).toFixed(0)+'%');
+  set('stPatches',fmt(frag.patches));
+  set('stLargest',(frag.largestPatchFrac*100).toFixed(1)+'%');
+  set('stEdge',frag.edgeDensityMPerHa.toFixed(1));
+  set('stCore',fmt(frag.coreHa));
+}
+function bindSlider(id,labelId,format,apply){
+  var el=document.getElementById(id),lab=document.getElementById(labelId);
+  if(!el)return;
+  var update=function(){var v=parseFloat(el.value);if(lab)lab.textContent=format(v);apply(v);};
+  el.addEventListener('input',function(){update();refresh();});update();
+}
+bindSlider('inBrush','vBrush',function(v){return v.toFixed(0)+' 格';},function(v){brush=v;});
+bindSlider('inThresh','vThresh',function(v){return 'τ = '+v.toFixed(2);},function(v){threshold=v;});
+bindSlider('inCloud','vCloud',function(v){return v.toFixed(0)+'%';},function(v){cloudPct=v;});
+bindSlider('inRate','vRate',function(v){return v.toFixed(2)+'%／年';},function(v){ratePct=v;});
+
+function wireGroup(selector,attr,apply){
+  var btns=document.querySelectorAll(selector);
+  btns.forEach(function(btn){
+    btn.addEventListener('click',function(){
+      btns.forEach(function(b){b.classList.remove('on');});
+      btn.classList.add('on');
+      apply(btn.getAttribute(attr));
+      refresh();
+    });
+  });
+}
+wireGroup('button.view','data-view',function(v){view=v;});
+wireGroup('button.tool','data-tool',function(v){tool=v;});
+function on(id,fn){var el=document.getElementById(id);if(el)el.addEventListener('click',fn);}
+on('btnYear',function(){advanceYear(state,ratePct);refresh();});
+on('btnDecade',function(){for(var i=0;i<10;i++)advanceYear(state,ratePct);refresh();});
+on('btnBaseline',function(){takeBaseline(state);refresh();});
+on('btnRegen',function(){
+  state=createLandscape({seed:Math.floor(Math.random()*1e9)});
+  refresh();
+});
+/* painting */
+var painting=false;
+function paintAt(ev){
+  if(!cv||!cv.getBoundingClientRect)return;
+  var rect=cv.getBoundingClientRect();
+  if(!rect.width||!rect.height)return;
+  var cx=Math.floor((ev.clientX-rect.left)/rect.width*state.w);
+  var cy=Math.floor((ev.clientY-rect.top)/rect.height*state.h);
+  if(cx<0||cy<0||cx>=state.w||cy>=state.h)return;
+  applyBrush(state,cx,cy,brush,tool);
+  refresh();
+}
+if(cv&&cv.addEventListener){
+  cv.addEventListener('pointerdown',function(ev){painting=true;paintAt(ev);});
+  cv.addEventListener('pointermove',function(ev){if(painting)paintAt(ev);});
+  cv.addEventListener('pointerup',function(){painting=false;});
+  cv.addEventListener('pointerleave',function(){painting=false;});
+}
+refresh();
+
+window.__app={
+  TYPES:TYPES,CELL_HA:CELL_HA,
+  mulberry32:mulberry32,randn:randn,fbm:fbm,valueNoise:valueNoise,
+  ndvi:ndvi,isForest:isForest,
+  createLandscape:createLandscape,observe:observe,takeBaseline:takeBaseline,
+  detectChange:detectChange,carbonStock:carbonStock,fragmentation:fragmentation,
+  applyBrush:applyBrush,advanceYear:advanceYear,summary:summary,
+  getState:function(){return state;}
+};
+})();
+</script>
+</body>
+</html>
